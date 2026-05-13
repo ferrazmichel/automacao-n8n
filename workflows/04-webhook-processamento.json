@@ -1,0 +1,73 @@
+{
+  "name": "04 - Webhook: Receber e Processar Dados em Lote",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "processar-lote",
+        "options": {}
+      },
+      "id": "webhook-lote",
+      "name": "Webhook: Receber lote",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "processar-lote"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extrair registros do body (compativel com diferentes versoes do n8n)\nconst data = $input.first().json;\nconst body = data.body || data;\nconst registros = body.registros;\n\nif (!registros || !Array.isArray(registros)) {\n  throw new Error('Formato invalido: envie { registros: [...] }');\n}\n\nreturn registros.map(reg => ({\n  json: {\n    nome: (reg.nome || '').trim(),\n    email: (reg.email || '').toLowerCase().trim(),\n    valor: parseFloat(reg.valor) || 0,\n    categoria: reg.categoria || 'sem_categoria',\n    timestamp: new Date().toISOString()\n  }\n}));"
+      },
+      "id": "code-validar",
+      "name": "Validar e normalizar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Processar: enriquecer cada registro\nconst items = $input.all();\n\nreturn items.map(item => {\n  const d = item.json;\n  return {\n    json: {\n      ...d,\n      email_valido: /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(d.email),\n      faixa_valor: d.valor > 1000 ? 'alto' : d.valor > 100 ? 'medio' : 'baixo',\n      hash_registro: Buffer.from(d.email + d.timestamp).toString('base64').slice(0, 12)\n    }\n  };\n});"
+      },
+      "id": "code-processar",
+      "name": "Processar e enriquecer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Agregar resultados\nconst items = $input.all();\n\nconst resumo = {\n  total_processados: items.length,\n  emails_validos: items.filter(i => i.json.email_valido).length,\n  emails_invalidos: items.filter(i => !i.json.email_valido).length,\n  valor_total: items.reduce((sum, i) => sum + (i.json.valor || 0), 0).toFixed(2),\n  por_faixa: {\n    alto: items.filter(i => i.json.faixa_valor === 'alto').length,\n    medio: items.filter(i => i.json.faixa_valor === 'medio').length,\n    baixo: items.filter(i => i.json.faixa_valor === 'baixo').length\n  },\n  processado_em: new Date().toISOString()\n};\n\nreturn [{ json: resumo }];"
+      },
+      "id": "code-agregar",
+      "name": "Agregar resultados",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300]
+    }
+  ],
+  "connections": {
+    "Webhook: Receber lote": {
+      "main": [
+        [{ "node": "Validar e normalizar", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validar e normalizar": {
+      "main": [
+        [{ "node": "Processar e enriquecer", "type": "main", "index": 0 }]
+      ]
+    },
+    "Processar e enriquecer": {
+      "main": [
+        [{ "node": "Agregar resultados", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    { "name": "Webhook" },
+    { "name": "Processamento" },
+    { "name": "Lote" }
+  ]
+}

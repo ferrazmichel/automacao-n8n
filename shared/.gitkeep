@@ -1,0 +1,2 @@
+# Arquivos compartilhados com o container n8n
+# Esta pasta é montada em /home/node/shared dentro do container

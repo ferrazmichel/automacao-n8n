@@ -1,0 +1,177 @@
+{
+  "name": "05 - AI Agent: Consultar Dados com Linguagem Natural",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "perguntar-dados",
+        "options": {}
+      },
+      "id": "webhook-pergunta",
+      "name": "Webhook: Receber pergunta",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "perguntar-dados"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extrair pergunta do body (compativel com diferentes versoes do n8n)\nconst data = $input.first().json;\nconst pergunta = data.body?.pergunta || data.pergunta || '';\n\nif (!pergunta || pergunta.trim() === '') {\n  throw new Error('Campo pergunta eh obrigatorio. Envie: {\"pergunta\": \"sua pergunta aqui\"}');\n}\n\nreturn [{ json: { pergunta: pergunta.trim() } }];"
+      },
+      "id": "code-extrair",
+      "name": "Extrair pergunta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://n8n-openai-michel.openai.azure.com/openai/deployments/gpt4o-mini/chat/completions?api-version=2024-10-21",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "SUA_AZURE_OPENAI_KEY_AQUI"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"temperature\": 0,\n  \"max_tokens\": 500,\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"Voce eh um analista de dados expert em SQL. O usuario vai fazer perguntas sobre dados de clientes.\\n\\nVoce tem acesso a uma tabela PostgreSQL chamada clientes com as colunas:\\n- id (integer, primary key)\\n- nome (varchar)\\n- email (varchar)\\n- segmento (varchar) - valores: premium, regular, basico\\n- score_engajamento (decimal 0 a 1)\\n- ultima_compra (date)\\n- total_compras (decimal)\\n- criado_em (timestamp)\\n\\nRetorne APENAS a query SQL. Sem explicacao, sem markdown, so SQL puro.\\nUse PostgreSQL syntax. Limite resultados a 20.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"{{ $json.pergunta }}\"\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "http-openai-sql",
+      "name": "Azure OpenAI: Gerar SQL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const sqlRaw = $input.first().json.choices[0].message.content.trim();\n\nlet sql = sqlRaw\n  .replace(/^```sql\\n?/i, '')\n  .replace(/^```\\n?/, '')\n  .replace(/\\n?```$/, '')\n  .trim();\n\nconst sqlUpper = sql.toUpperCase();\nif (!sqlUpper.startsWith('SELECT')) {\n  throw new Error('Apenas consultas SELECT sao permitidas.');\n}\n\nconst blocked = ['INSERT', 'UPDATE', 'DELETE', 'DROP', 'ALTER', 'TRUNCATE', 'CREATE', 'GRANT', 'REVOKE'];\nfor (const keyword of blocked) {\n  if (sqlUpper.includes(keyword)) {\n    throw new Error('Operacao ' + keyword + ' nao permitida.');\n  }\n}\n\nreturn [{ json: { sql_gerado: sql } }];"
+      },
+      "id": "code-sanitize",
+      "name": "Sanitizar SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql_gerado }}",
+        "options": {}
+      },
+      "id": "postgres-query",
+      "name": "Executar query no Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1100, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-cred",
+          "name": "Postgres n8n_data"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const pergunta = $('Extrair pergunta').first().json.pergunta;\nconst dados = $input.all().map(i => i.json);\nconst dadosStr = JSON.stringify(dados, null, 2).replace(/[\\x00-\\x1F]/g, ' ');\n\nreturn [{\n  json: {\n    requestBody: {\n      temperature: 0.3,\n      max_tokens: 500,\n      messages: [\n        {\n          role: 'system',\n          content: 'Voce eh um analista de dados. O usuario fez uma pergunta e o banco retornou dados. Resuma os resultados de forma clara em portugues. Seja conciso.'\n        },\n        {\n          role: 'user',\n          content: 'Pergunta: ' + pergunta + '\\n\\nDados:\\n' + dadosStr\n        }\n      ]\n    }\n  }\n}];"
+      },
+      "id": "code-preparar-resumo",
+      "name": "Preparar body para resumo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://n8n-openai-michel.openai.azure.com/openai/deployments/gpt4o-mini/chat/completions?api-version=2024-10-21",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "SUA_AZURE_OPENAI_KEY_AQUI"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.requestBody) }}",
+        "options": {}
+      },
+      "id": "http-openai-resumo",
+      "name": "Azure OpenAI: Resumir resultado",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1540, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    resposta: item.choices[0].message.content,\n    sql_usado: $('Sanitizar SQL').first().json.sql_gerado,\n    dados_brutos: $('Executar query no Postgres').all().map(i => i.json)\n  }\n}];"
+      },
+      "id": "code-resultado",
+      "name": "Montar resultado final",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, 300]
+    }
+  ],
+  "connections": {
+    "Webhook: Receber pergunta": {
+      "main": [
+        [{ "node": "Extrair pergunta", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extrair pergunta": {
+      "main": [
+        [{ "node": "Azure OpenAI: Gerar SQL", "type": "main", "index": 0 }]
+      ]
+    },
+    "Azure OpenAI: Gerar SQL": {
+      "main": [
+        [{ "node": "Sanitizar SQL", "type": "main", "index": 0 }]
+      ]
+    },
+    "Sanitizar SQL": {
+      "main": [
+        [{ "node": "Executar query no Postgres", "type": "main", "index": 0 }]
+      ]
+    },
+    "Executar query no Postgres": {
+      "main": [
+        [{ "node": "Preparar body para resumo", "type": "main", "index": 0 }]
+      ]
+    },
+    "Preparar body para resumo": {
+      "main": [
+        [{ "node": "Azure OpenAI: Resumir resultado", "type": "main", "index": 0 }]
+      ]
+    },
+    "Azure OpenAI: Resumir resultado": {
+      "main": [
+        [{ "node": "Montar resultado final", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    { "name": "IA" },
+    { "name": "Dados" },
+    { "name": "NLP-to-SQL" }
+  ]
+}

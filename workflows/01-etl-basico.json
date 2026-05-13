@@ -1,0 +1,104 @@
+{
+  "name": "01 - ETL Básico: API → Transformação → Banco",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 1 }]
+        }
+      },
+      "id": "trigger-schedule",
+      "name": "Trigger: A cada 1 hora",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://jsonplaceholder.typicode.com/users",
+        "options": {}
+      },
+      "id": "http-request",
+      "name": "Extrair: Buscar dados da API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// TRANSFORMAÇÃO DOS DADOS\n// Este é o Code Node - você pode escrever JS ou Python\n// $input.all() retorna todos os itens do node anterior\n\nconst items = $input.all();\n\nreturn items.map(item => {\n  const data = item.json;\n  return {\n    json: {\n      nome: data.name,\n      email: data.email.toLowerCase(),\n      empresa: data.company?.name || 'N/A',\n      cidade: data.address?.city || 'N/A',\n      // Simular um score de engajamento\n      score_engajamento: Math.round(Math.random() * 100) / 100,\n      processado_em: new Date().toISOString()\n    }\n  };\n});"
+      },
+      "id": "code-transform",
+      "name": "Transformar: Limpar e enriquecer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO metricas_diarias (data, metrica, valor, dimensao, fonte)\nVALUES (\n  CURRENT_DATE,\n  'usuarios_processados',\n  {{ $input.all().length }},\n  'etl_api',\n  'jsonplaceholder'\n)\nON CONFLICT DO NOTHING;",
+        "options": {}
+      },
+      "id": "postgres-insert",
+      "name": "Carregar: Salvar no Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [880, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-cred",
+          "name": "Postgres n8n_data"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "summary",
+              "name": "resumo",
+              "value": "={{ 'ETL concluído: ' + $input.all().length + ' registros processados em ' + new Date().toLocaleString('pt-BR') }}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "set-summary",
+      "name": "Resumo da execução",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1100, 300]
+    }
+  ],
+  "connections": {
+    "Trigger: A cada 1 hora": {
+      "main": [
+        [{ "node": "Extrair: Buscar dados da API", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extrair: Buscar dados da API": {
+      "main": [
+        [{ "node": "Transformar: Limpar e enriquecer", "type": "main", "index": 0 }]
+      ]
+    },
+    "Transformar: Limpar e enriquecer": {
+      "main": [
+        [{ "node": "Carregar: Salvar no Postgres", "type": "main", "index": 0 }]
+      ]
+    },
+    "Carregar: Salvar no Postgres": {
+      "main": [
+        [{ "node": "Resumo da execução", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    { "name": "ETL" },
+    { "name": "Dados" }
+  ]
+}

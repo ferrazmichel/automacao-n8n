@@ -1,0 +1,113 @@
+{
+  "name": "02 - Classificação de Texto com IA",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "classificar-texto",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook: Receber texto",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "classificar-texto"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extrair texto do body (compatível com diferentes versões do n8n)\nconst data = $input.first().json;\nconst texto = data.body?.texto || data.texto || '';\n\nif (!texto || texto.trim() === '') {\n  throw new Error('Campo texto eh obrigatorio. Envie: {\"texto\": \"seu texto aqui\"}');\n}\n\nreturn [{ json: { texto: texto.trim() } }];"
+      },
+      "id": "code-extrair",
+      "name": "Extrair e validar texto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://n8n-openai-michel.openai.azure.com/openai/deployments/gpt4o-mini/chat/completions?api-version=2024-10-21",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "SUA_AZURE_OPENAI_KEY_AQUI"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"temperature\": 0.1,\n  \"max_tokens\": 300,\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"Voce eh um classificador de texto especializado. Analise o texto recebido e retorne APENAS um JSON valido com os seguintes campos: sentimento (positivo, negativo ou neutro), score (numero de 0 a 1 indicando confianca), categorias (array com ate 3 categorias do texto), resumo (resumo em 1 frase do texto). Nao inclua explicacoes, apenas o JSON.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Classifique este texto: {{ $json.texto }}\"\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "http-openai",
+      "name": "Azure OpenAI: Classificar texto",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nreturn items.map(item => {\n  try {\n    const content = item.json.choices[0].message.content;\n    const cleanContent = content\n      .replace(/^```json\\n?/i, '')\n      .replace(/^```\\n?/, '')\n      .replace(/\\n?```$/, '')\n      .trim();\n    const resposta = JSON.parse(cleanContent);\n    return {\n      json: {\n        sentimento: resposta.sentimento,\n        score: resposta.score,\n        categorias: resposta.categorias,\n        resumo: resposta.resumo,\n        modelo: 'gpt-4o-mini',\n        tokens_usados: item.json.usage?.total_tokens || 0,\n        processado_em: new Date().toISOString()\n      }\n    };\n  } catch (e) {\n    return {\n      json: {\n        erro: 'Falha ao parsear resposta da IA: ' + e.message,\n        resposta_raw: item.json.choices?.[0]?.message?.content,\n        processado_em: new Date().toISOString()\n      }\n    };\n  }\n});"
+      },
+      "id": "code-parse",
+      "name": "Parsear resposta da IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO analise_sentimento (texto_original, sentimento, score, modelo_usado)\nVALUES (\n  '{{ $json.resumo }}',\n  '{{ $json.sentimento }}',\n  {{ $json.score }},\n  '{{ $json.modelo }}'\n);",
+        "options": {}
+      },
+      "id": "postgres-salvar",
+      "name": "Salvar resultado no Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1100, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-cred",
+          "name": "Postgres n8n_data"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Receber texto": {
+      "main": [
+        [{ "node": "Extrair e validar texto", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extrair e validar texto": {
+      "main": [
+        [{ "node": "Azure OpenAI: Classificar texto", "type": "main", "index": 0 }]
+      ]
+    },
+    "Azure OpenAI: Classificar texto": {
+      "main": [
+        [{ "node": "Parsear resposta da IA", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parsear resposta da IA": {
+      "main": [
+        [{ "node": "Salvar resultado no Postgres", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    { "name": "IA" },
+    { "name": "NLP" }
+  ]
+}

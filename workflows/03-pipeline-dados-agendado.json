@@ -1,0 +1,193 @@
+{
+  "name": "03 - Pipeline de Dados Agendado com Error Handling",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 8 * * *" }]
+        }
+      },
+      "id": "cron-trigger",
+      "name": "Trigger: Todo dia às 8h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \n  segmento,\n  COUNT(*) as total_clientes,\n  AVG(score_engajamento) as media_engajamento,\n  SUM(total_compras) as receita_total,\n  MAX(ultima_compra) as ultima_atividade\nFROM clientes\nGROUP BY segmento\nORDER BY receita_total DESC;",
+        "options": {}
+      },
+      "id": "postgres-extract",
+      "name": "Extrair: Métricas por segmento",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [440, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-cred",
+          "name": "Postgres n8n_data"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Enriquecer dados com cálculos de negócio\nconst segmentos = $input.all();\nconst hoje = new Date();\n\nreturn segmentos.map(item => {\n  const d = item.json;\n  const diasDesdeUltimaAtividade = Math.floor(\n    (hoje - new Date(d.ultima_atividade)) / (1000 * 60 * 60 * 24)\n  );\n  \n  // Classificar saúde do segmento\n  let saude = 'saudavel';\n  if (d.media_engajamento < 0.3) saude = 'critico';\n  else if (d.media_engajamento < 0.6) saude = 'atencao';\n  \n  return {\n    json: {\n      segmento: d.segmento,\n      total_clientes: d.total_clientes,\n      media_engajamento: parseFloat(d.media_engajamento).toFixed(2),\n      receita_total: parseFloat(d.receita_total).toFixed(2),\n      ticket_medio: (d.receita_total / d.total_clientes).toFixed(2),\n      dias_desde_ultima_atividade: diasDesdeUltimaAtividade,\n      saude_segmento: saude,\n      data_analise: hoje.toISOString().split('T')[0]\n    }\n  };\n});"
+      },
+      "id": "code-enrich",
+      "name": "Transformar: Calcular KPIs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.saude_segmento }}",
+              "rightValue": "critico",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "if-critico",
+      "name": "IF: Segmento crítico?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO metricas_diarias (data, metrica, valor, dimensao, fonte)\nVALUES (\n  '{{ $json.data_analise }}',\n  'receita_segmento',\n  {{ $json.receita_total }},\n  '{{ $json.segmento }}',\n  'pipeline_diario'\n);",
+        "options": {}
+      },
+      "id": "postgres-metricas",
+      "name": "Salvar métricas (todos)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1100, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-cred",
+          "name": "Postgres n8n_data"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "alerta",
+              "name": "alerta",
+              "value": "=⚠️ ALERTA: Segmento '{{ $json.segmento }}' está CRÍTICO!\nEngajamento médio: {{ $json.media_engajamento }}\nClientes: {{ $json.total_clientes }}\nAção recomendada: campanha de reengajamento",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "set-alerta",
+      "name": "Gerar alerta (segmento crítico)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO pipeline_logs (workflow_name, status, registros_processados, detalhes)\nVALUES (\n  'pipeline_diario_segmentos',\n  'sucesso',\n  {{ $input.all().length }},\n  '{\"tipo\": \"metricas_segmento\"}'\n);",
+        "options": {}
+      },
+      "id": "postgres-log",
+      "name": "Log: Registrar sucesso",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1320, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-cred",
+          "name": "Postgres n8n_data"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [220, 560]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO pipeline_logs (workflow_name, status, registros_processados, erros, detalhes)\nVALUES (\n  'pipeline_diario_segmentos',\n  'erro',\n  0,\n  1,\n  '{{ JSON.stringify({ erro: $json.execution?.error?.message || \"Erro desconhecido\" }) }}'\n);",
+        "options": {}
+      },
+      "id": "postgres-log-erro",
+      "name": "Log: Registrar erro",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 560],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-cred",
+          "name": "Postgres n8n_data"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Trigger: Todo dia às 8h": {
+      "main": [
+        [{ "node": "Extrair: Métricas por segmento", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extrair: Métricas por segmento": {
+      "main": [
+        [{ "node": "Transformar: Calcular KPIs", "type": "main", "index": 0 }]
+      ]
+    },
+    "Transformar: Calcular KPIs": {
+      "main": [
+        [{ "node": "IF: Segmento crítico?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF: Segmento crítico?": {
+      "main": [
+        [{ "node": "Gerar alerta (segmento crítico)", "type": "main", "index": 0 }],
+        [{ "node": "Salvar métricas (todos)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Gerar alerta (segmento crítico)": {
+      "main": [
+        [{ "node": "Salvar métricas (todos)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Salvar métricas (todos)": {
+      "main": [
+        [{ "node": "Log: Registrar sucesso", "type": "main", "index": 0 }]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [{ "node": "Log: Registrar erro", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    { "name": "Pipeline" },
+    { "name": "Dados" },
+    { "name": "Agendado" }
+  ]
+}
